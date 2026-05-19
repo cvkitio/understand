@@ -1,0 +1,48 @@
+feeds:
+  # Tapa camera — front entrance.
+  # Replace feed IDs with your actual camera/source identifiers.
+  - id: camera_front_door
+    name: "Front Door Camera"
+    analyzer: gemini
+    analyzer_options:
+      model: gemini-2.5-flash
+    detections:
+      - type: person
+        prompt: |
+          Is there a person or people visible anywhere in this video?
+          Respond with 'yes' or 'no' on the first line.
+          If yes, add a second line with a brief description: approximate count,
+          what they are doing, and when in the clip they appear.
+      - type: vehicle
+        # No prompt override — uses built-in template.
+
+  # Parking lot camera.
+  - id: camera_parking
+    name: "Parking Lot"
+    analyzer: gemini
+    analyzer_options:
+      model: gemini-2.5-flash
+    detections:
+      - type: vehicle
+      - type: person
+
+  # Generic / test feed — useful for ad-hoc clips.
+  - id: test
+    name: "Test / Ad-hoc"
+    analyzer: gemini
+    detections:
+      - type: person
+      - type: vehicle
+      - type: animal
+
+  # Placeholder for future YOLO-backed feed.
+  # Uncomment once the Python sidecar is wired up.
+  #- id: camera_entrance_yolo
+  #  name: "Entrance (YOLO)"
+  #  analyzer: yolo
+  #  analyzer_options:
+  #    model_path: /models/yolov8n.pt
+  #    confidence_threshold: 0.5
+  #  detections:
+  #    - type: person
+  #    - type: car

@@ -1,0 +1,14 @@
+# video-understand server configuration
+# All values can be overridden by environment variables (see SPEC.md §8).
+
+listen_addr: ":8080"
+
+# api_key: set via VU_API_KEY environment variable (never commit a real key here)
+api_key: ""
+
+max_upload_mb: 100
+
+# temp_dir: where uploaded/fetched clips are staged. Cleaned up after each request.
+temp_dir: "/tmp"
+
+feeds_file: "configs/feeds.yaml"

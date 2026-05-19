@@ -1,0 +1,85 @@
+# rules.yaml — camera → rule mappings
+
+mqtt:
+  broker: "mqtt://127.0.0.1:1883"
+  client_id: "video-understand"
+  topic_pattern: "emd/+/cameras/+/clip"
+
+lgtm:
+  loki_url: "http://localhost:3100"
+  pushgateway_url: "http://localhost:9091"
+  job: "video-understand"
+
+prefilter:
+  # "hog"   — OpenCV HOG SVM. Built-in, ~12ms/frame at 640px.
+  # "yolo"  — YOLOv8n ONNX Runtime. ~21ms/frame, fixed COCO classes.
+  # "yoloe" — YOLOE-11 open-vocabulary text prompts. ~100ms/frame.
+  # "none"  — disabled, always send to Gemini.
+  detector: hog
+  sample_fps: 1
+  scale_width: 640
+  confidence_threshold: 0.35
+  # model_path: /models/yolov8n.onnx
+  # For yoloe:
+  # detector: yoloe
+  # model_path: /Users/andrewsinclair/workspace/cvkitio/demo/yoloe-11s-seg.pt
+  # classes: "person,vehicle,person not wearing hi-vis vest,person wearing hi-vis vest"
+
+cameras:
+  - camera_id: axis_81_1
+    feed_id: camera_front_door
+    rules:
+      - name: person_business_hours
+        schedule: "* 6-21 * * 1-5"
+        detections:
+          - type: person
+            condition: detected
+        actions:
+          - type: alert
+            title: "Person detected — axis_81_1 (business hours)"
+            level: info
+            tags: ["camera:axis_81_1", "site:au01", "vlan:81"]
+
+      - name: person_no_hiviz_after_hours
+        schedule: "* 22-23,0-5 * * *"
+        detections:
+          - type: person_no_hiviz
+            condition: detected
+            prompt: |
+              Look carefully at every person visible in this video.
+              Is any person NOT wearing a high-visibility (hi-vis) vest or jacket?
+              Respond with 'yes' if at least one person lacks hi-vis, otherwise 'no'.
+              Follow with a one-sentence description of what you see.
+        actions:
+          - type: alert
+            title: "Person without hi-vis after hours — axis_81_1"
+            level: warning
+            tags: ["camera:axis_81_1", "site:au01", "alert:hiviz_violation"]
+
+  - camera_id: tapo_stream1
+    feed_id: test
+    rules:
+      - name: person_always
+        schedule: "* * * * *"
+        detections:
+          - type: person
+            condition: detected
+        actions:
+          - type: alert
+            title: "Person detected — tapo_stream1"
+            level: info
+            tags: ["camera:tapo_stream1", "env:dev"]
+
+  - camera_id: axis_82_1
+    feed_id: camera_parking
+    rules:
+      - name: vehicle_overnight
+        schedule: "* 20-23,0-5 * * *"
+        detections:
+          - type: vehicle
+            condition: detected
+        actions:
+          - type: alert
+            title: "Vehicle in parking area overnight — axis_82_1"
+            level: warning
+            tags: ["camera:axis_82_1", "site:au01", "vlan:82"]
