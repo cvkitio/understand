@@ -56,11 +56,12 @@ func main() {
 
 	// Load camera rules (optional — service works without this).
 	var mqttSub *mqtt.Subscriber
+	var sidecar *prefilter.Sidecar
 	if ruleCfg, err := config.LoadRules(cfg.RulesFile); err != nil {
 		log.Printf("no rules config loaded (%v); MQTT subscriber disabled", err)
 	} else {
 		log.Printf("loaded %d camera rule configs from %s", len(ruleCfg.Cameras), cfg.RulesFile)
-		mqttSub = startMQTTSubscriber(ruleCfg, cfg.TempDir)
+		mqttSub, sidecar = startMQTTSubscriber(ruleCfg)
 	}
 
 	// Wire up HTTP router.
@@ -97,6 +98,9 @@ func main() {
 	if mqttSub != nil {
 		mqttSub.Disconnect()
 	}
+	if sidecar != nil {
+		sidecar.Stop()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -105,7 +109,9 @@ func main() {
 	}
 }
 
-func startMQTTSubscriber(ruleCfg *config.RulesConfig, _ string) *mqtt.Subscriber {
+// startMQTTSubscriber wires up the MQTT subscriber, rule engine, and pre-filter sidecar.
+// Returns the subscriber and the sidecar (either may be nil on failure).
+func startMQTTSubscriber(ruleCfg *config.RulesConfig) (*mqtt.Subscriber, *prefilter.Sidecar) {
 	lgtm := notifier.NewLGTMNotifier(ruleCfg.LGTM)
 
 	cameras := make([]rules.CameraConfig, len(ruleCfg.Cameras))
@@ -124,7 +130,19 @@ func startMQTTSubscriber(ruleCfg *config.RulesConfig, _ string) *mqtt.Subscriber
 	}
 	log.Printf("prefilter: detector=%s", pf.Detector)
 
-	engine := rules.NewEngine(cameras, pf, func(ctx context.Context, cameraID, eventID string, rule rules.Rule, dets []analyzer.DetectionResult) {
+	// Start the persistent sidecar — model loads once at boot, all clips share it.
+	// Falls back to spawning a subprocess per clip if the sidecar can't start.
+	var sidecar *prefilter.Sidecar
+	if pf.Detector != "none" {
+		s, err := prefilter.StartSidecar(pf)
+		if err != nil {
+			log.Printf("prefilter: sidecar start failed (%v) — will spawn subprocess per clip", err)
+		} else {
+			sidecar = s
+		}
+	}
+
+	engine := rules.NewEngine(cameras, pf, sidecar, func(ctx context.Context, cameraID, eventID string, rule rules.Rule, dets []analyzer.DetectionResult) {
 		if err := lgtm.Send(ctx, cameraID, eventID, rule, dets); err != nil {
 			log.Printf("lgtm: send failed for rule %q camera %s: %v", rule.Name, cameraID, err)
 		} else {
@@ -152,7 +170,7 @@ func startMQTTSubscriber(ruleCfg *config.RulesConfig, _ string) *mqtt.Subscriber
 	)
 	if err != nil {
 		log.Printf("mqtt: create subscriber: %v", err)
-		return nil
+		return nil, sidecar
 	}
 
 	if err := sub.Connect(); err != nil {
@@ -160,5 +178,5 @@ func startMQTTSubscriber(ruleCfg *config.RulesConfig, _ string) *mqtt.Subscriber
 		// Don't fatal: paho auto-reconnects, this is normal on cold start.
 	}
 
-	return sub
+	return sub, sidecar
 }

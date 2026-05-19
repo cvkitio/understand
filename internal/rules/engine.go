@@ -19,14 +19,17 @@ type Engine struct {
 	cameras   map[string]*CameraConfig
 	fire      FireFunc
 	prefilter prefilter.Config
+	sidecar   *prefilter.Sidecar // optional; nil falls back to subprocess
 }
 
-func NewEngine(cameras []CameraConfig, pf prefilter.Config, fire FireFunc) *Engine {
+// NewEngine constructs a rule engine. Pass a non-nil sidecar to use the
+// persistent Python process instead of spawning a new subprocess per clip.
+func NewEngine(cameras []CameraConfig, pf prefilter.Config, sidecar *prefilter.Sidecar, fire FireFunc) *Engine {
 	idx := make(map[string]*CameraConfig, len(cameras))
 	for i := range cameras {
 		idx[cameras[i].CameraID] = &cameras[i]
 	}
-	return &Engine{cameras: idx, fire: fire, prefilter: pf}
+	return &Engine{cameras: idx, fire: fire, prefilter: pf, sidecar: sidecar}
 }
 
 // Evaluate runs the rule engine for a clip event from the given camera.
@@ -56,18 +59,24 @@ func (e *Engine) Evaluate(ctx context.Context, cameraID, eventID, videoPath stri
 	}
 
 	// Pre-filter: run fast local detection before calling Gemini.
-	// If the pre-filter says nothing is here, skip the expensive API call entirely.
+	// Uses the persistent sidecar if available, otherwise spawns a subprocess.
+	// Failure is non-fatal — falls through to Gemini.
 	if e.prefilter.Detector != "" && e.prefilter.Detector != "none" {
-		pfResult, err := prefilter.Run(ctx, e.prefilter, videoPath)
-		if err != nil {
-			// Pre-filter failure is non-fatal: fall through to Gemini.
-			log.Printf("rules: prefilter error for camera %s, falling through to Gemini: %v", cameraID, err)
+		var pfResult *prefilter.Result
+		var pfErr error
+		if e.sidecar != nil {
+			pfResult, pfErr = e.sidecar.Run(ctx, e.prefilter, videoPath)
+		} else {
+			pfResult, pfErr = prefilter.Run(ctx, e.prefilter, videoPath)
+		}
+		if pfErr != nil {
+			log.Printf("rules: prefilter error for camera %s, falling through to Gemini: %v", cameraID, pfErr)
 		} else if pfResult != nil && !pfResult.Detected {
-			log.Printf("rules: prefilter=%s says no person in %s (conf=%.2f, %dms) — skipping Gemini",
+			log.Printf("rules: prefilter=%s nothing detected in %s (conf=%.2f, %dms) — skipping Gemini",
 				pfResult.Detector, videoPath, pfResult.Confidence, pfResult.DurationMS)
 			return
 		} else if pfResult != nil {
-			log.Printf("rules: prefilter=%s detected potential person (conf=%.2f, %dms) — proceeding to Gemini",
+			log.Printf("rules: prefilter=%s detected (conf=%.2f, %dms) — proceeding to Gemini",
 				pfResult.Detector, pfResult.Confidence, pfResult.DurationMS)
 		}
 	}
