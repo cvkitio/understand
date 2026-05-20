@@ -8,23 +8,21 @@ Stage-2 video analysis service for the [cvkitio](https://github.com/cvkitio) pla
 IP camera → emd (motion detection + clip recording)
                → MQTT: emd/{instance}/cameras/{cam_id}/clip
                   → video-understand (this service)
-                     → pre-filter (HOG/YOLO/YOLOE, local, fast)
-                     → Gemini (zero-shot video understanding)
+                     → pre-filter sidecar (HOG/YOLO/YOLOE — model loaded once)
+                     → Gemini (zero-shot video understanding, only if pre-filter passes)
                      → LGTM stack (Loki logs + Prometheus metrics → Grafana)
 ```
 
 ## Quick start
 
 ```bash
-# Dependencies
 export VU_API_KEY=your-api-key
 export GOOGLE_API_KEY=your-gemini-key   # from aistudio.google.com
 
-# Build and run
 make build
 make run
 
-# Start the observability stack
+# Observability stack
 cd docker/lgtm && docker compose up -d
 # Grafana → http://localhost:3001  (admin/admin)
 ```
@@ -128,21 +126,52 @@ Cron expressions are treated as time-window filters: a rule is active if a cron 
 
 ## Pre-filter
 
-Before calling Gemini, a local detector screens each clip. Avoids API calls for empty frames.
+Before calling Gemini, a local detector screens each clip. Avoids API calls for scenes with nothing of interest.
 
-| Detector | Speed (10s clip) | Notes |
-|---|---|---|
-| `hog` | ~600 ms | OpenCV HOG SVM, built-in, no model file needed |
-| `yolo` | ~700 ms | YOLOv8n ONNX Runtime, needs `yolov8n.onnx` |
-| `yoloe` | ~1 s | Open-vocabulary via CLIP text prompts — can match "person not wearing hi-vis vest" |
-| `none` | — | Disabled; always calls Gemini |
+The pre-filter runs as a **persistent sidecar process** (`scripts/detect.py --serve`). The model loads once at server startup and stays in memory. Go dials a Unix socket per clip — no Python startup cost on the hot path.
 
-Pre-filter failures are non-fatal — the engine falls through to Gemini.
+If the sidecar fails to start, the server falls back to spawning a subprocess per clip automatically.
 
-For YOLOE, install deps:
+### Detectors
+
+| Detector | Per-frame (CPU) | Per-frame (MPS) | Notes |
+|---|---|---|---|
+| `hog` | ~4ms | — | OpenCV HOG SVM, no model file. Good for obvious empty/occupied scenes. |
+| `yolo` | ~21ms | — | YOLOv8n ONNX Runtime. Fixed 80 COCO classes. Needs `yolov8n.onnx`. |
+| `yoloe` | ~54ms | ~12ms | Open-vocabulary via CLIP. Matches arbitrary text prompts — "person not wearing hi-vis vest", "hard hat", "fire". Auto-selects MPS on Apple Silicon. |
+| `none` | — | — | Disabled; every clip goes to Gemini. |
+
+MPS figures are on Apple M-series hardware. YOLOE on MPS is 4.5× faster than CPU.
+
+### YOLOE setup
+
 ```bash
 pip3 install ultralytics git+https://github.com/openai/CLIP.git
 ```
+
+Configure in `rules.yaml`:
+```yaml
+prefilter:
+  detector: yoloe
+  model_path: /path/to/yoloe-11s-seg.pt
+  classes: "person,person not wearing hi-vis vest,vehicle"
+```
+
+### ONNX export (Go-native inference, no Python at runtime)
+
+For deployment without Python, the CLIP text embeddings can be baked into the ONNX graph at export time. The resulting model runs with ONNX Runtime alone:
+
+```bash
+python3 scripts/export_yoloe_onnx.py \
+  --model yoloe-11s-seg.pt \
+  --classes "person,person not wearing hi-vis vest,vehicle" \
+  --output yoloe_baked.onnx
+
+# Verify
+python3 scripts/export_yoloe_onnx.py --verify yoloe_baked.onnx --image frame.jpg
+```
+
+The baked model accepts a single `(1, 3, 640, 640)` float32 image input — no text input, no CLIP dependency. Classes are fixed at export time; to change prompts, re-export. Go inference via [`onnxruntime_go`](https://github.com/yalue/onnxruntime_go) links against `libonnxruntime` and needs no Python on the host.
 
 ## PoC batch check
 
@@ -160,11 +189,13 @@ Run detection across a directory of clips and get a results table:
 
 The LGTM stack in `docker/lgtm/` provides:
 
-- **Loki** — structured log stream per alert event (labels: job, camera, rule, level)
+- **Loki** — structured log per alert event (stream labels: job, camera, rule, level)
 - **Prometheus Pushgateway** — counter `video_understand_detection_total{camera,rule,type,level}`
-- **Grafana** (`:3001`) — pre-provisioned dashboard with detection timeline, per-camera breakdown, log tail
+- **Grafana** (`:3001`) — pre-provisioned dashboard: detection timeline, per-camera breakdown, log tail
 
-Dashboard JSON lives in `docker/grafana/provisioning/dashboards/` and is auto-loaded on container start.
+```bash
+cd docker/lgtm && docker compose up -d
+```
 
 ## Adding an analyzer
 
