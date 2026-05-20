@@ -11,7 +11,8 @@
 # Examples:
 #   ./scripts/grab-and-check.sh rtsp://root:pass@192.168.1.7/axis-media/media.amp 10
 #   ./scripts/grab-and-check.sh /path/to/existing/clip.ts
-#   ./scripts/grab-and-check.sh   # uses default camera from emd config
+#   export RTSP_URL="rtsp://user:pass@192.168.1.10:554/stream1"
+#   ./scripts/grab-and-check.sh   # uses $RTSP_URL
 
 set -euo pipefail
 
@@ -32,8 +33,12 @@ CLIP_PATH=""
 CLEANUP=false
 
 if [[ -z "$INPUT" ]]; then
-  # Default: use the Tapo camera from worker config (reachable on local network).
-  INPUT="rtsp://user:pass@camera-ip:554/stream1"
+  # Set RTSP_URL in your environment (not in this script — keep credentials out of source).
+  INPUT="${RTSP_URL:-}"
+  if [[ -z "$INPUT" ]]; then
+    echo "ERROR: no source provided. Set RTSP_URL env var or pass a URL/path as \$1"
+    exit 1
+  fi
 fi
 
 if [[ "$INPUT" == rtsp://* ]]; then
