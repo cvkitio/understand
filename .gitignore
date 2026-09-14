@@ -3,3 +3,12 @@ bin/
 *.test
 *.out
 mobileclip_blt.ts
+
+# --- Credential guards. Never commit these. ---
+.env
+.env.local
+*.pem
+*.key
+credentials
+*-adminsdk-*.json
+.DS_Store
